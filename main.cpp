@@ -13,23 +13,22 @@
 #include <curl/curl.h>
 #include <libconfig.h++>
 #include "bitcoin.h"
+#include "explorer.h"
 #include "db.h"
 
 using namespace std;
 using namespace libconfig;
 
 bool fDumpAll = false;
-bool bCurrentBlockFromExplorer = false;
+std::atomic<int> explorerHeight{-1};
+SeedPolicy seedPolicy;
 string sAppName = "generic-seeder";
 string sAppVersion = "1.1.0";
 string sForceIP;
-string sCurrentBlock;
-int nCurrentBlock = -1;
 int nDefaultBlockHeight = -1;
 
 int cfg_protocol_version;
 int cfg_init_proto_version;
-int cfg_min_peer_proto_version;
 int cfg_outdated_peer_retry_seconds;
 int cfg_caddr_time_version;
 unsigned char cfg_message_start[4];
@@ -274,7 +273,7 @@ public:
     time_t now = time(NULL);
     FlagSpecificData& thisflag = perflag[requestedFlags];
     thisflag.cacheHits++;
-    if (force || thisflag.cacheHits * 400 > (thisflag.cache.size()*thisflag.cache.size()) || (thisflag.cacheHits*thisflag.cacheHits * 20 > thisflag.cache.size() && (now - thisflag.cacheTime > 5))) {
+    if (force || now - thisflag.cacheTime > 60 || thisflag.cacheHits * 400 > (thisflag.cache.size()*thisflag.cache.size()) || (thisflag.cacheHits*thisflag.cacheHits * 20 > thisflag.cache.size() && (now - thisflag.cacheTime > 5))) {
       set<CNetAddr> ips;
       db.GetIPs(ips, requestedFlags, 1000, nets);
       dbQueries++;
@@ -428,34 +427,6 @@ const char* charReplace(const char *str, char ch1, char ch2)
     return (const char *)newStr;
 }
 
-size_t writeCallback(char* buf, size_t size, size_t nmemb, void* up) {
-    for (int c = 0; c<size*nmemb; c++) {
-        sCurrentBlock.push_back(buf[c]);
-    }
-    return size*nmemb; //tell curl how many bytes we handled
-}
-
-int readBlockHeightFromExplorer(string sExplorerURL) {
-    int nReturn = -1;
-
-    sCurrentBlock = "";
-    CURL* curl;
-    curl_global_init(CURL_GLOBAL_ALL);
-    curl = curl_easy_init();
-    curl_easy_setopt(curl, CURLOPT_URL, sExplorerURL.c_str());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &writeCallback);
-    curl_easy_perform(curl);
-    curl_easy_cleanup(curl);
-    curl_global_cleanup();
-
-    if (!sCurrentBlock.empty() && is_numeric(&sCurrentBlock[0u])) {
-        // Block height from explorer was read successfully
-        nReturn = std::stoi(sCurrentBlock);
-    }
-
-    return nReturn;
-}
-
 int hex_string_to_int(std::string sHexString) {
     int x;   
     std::stringstream ss;
@@ -465,52 +436,19 @@ int hex_string_to_int(std::string sHexString) {
 }
 
 extern "C" void* ThreadBlockReader(void*) {
-	// Check if block explorer 1 is set
-	if (cfg_explorer_url != "") {
-		do {
-			// Read from block explorer 1
-			int nReturnBlock = readBlockHeightFromExplorer(cfg_explorer_url);
-
-			if (nReturnBlock == -1 || nReturnBlock == nCurrentBlock) {
-				// Block explorer 1 failed to return a proper block height or the value is the same as the previous value
-				// Check if block explorer 2 is set
-				if (cfg_explorer_url2 != "") {
-					// Save the value from explorer 1
-					int nReturnBlockSave = nReturnBlock;
-					// Read from block explorer 2
-					nReturnBlock = readBlockHeightFromExplorer(cfg_explorer_url2);
-
-					if (nReturnBlockSave == -1 && nReturnBlock == -1) {
-						// Block explorer 2 failed to return a proper block height
-						nCurrentBlock = nDefaultBlockHeight;
-						bCurrentBlockFromExplorer = false;
-					} else {
-						// Block explorer 2 returned a block height
-						// Compare and take the higher value from both block explorers
-						nCurrentBlock = (nReturnBlock > nReturnBlockSave ? nReturnBlock : nReturnBlockSave);
-						nDefaultBlockHeight = nCurrentBlock;
-						bCurrentBlockFromExplorer = true;
-					}
-				} else {
-					// No block explorer 2 is set
-					nCurrentBlock = (nReturnBlock == -1 ? nDefaultBlockHeight : nReturnBlock);
-					bCurrentBlockFromExplorer = nReturnBlock != -1;
-				}
-			} else {
-				// Block explorer 1 returned a block height
-				nCurrentBlock = nReturnBlock;
-				nDefaultBlockHeight = nCurrentBlock;
-				bCurrentBlockFromExplorer = true;
-			}
-				
-			Sleep(cfg_explorer_requery_seconds * 1000);
-		} while(1);
-	} else {
-		// No block explorers are set so default to getting the hardcoded block height
-		nCurrentBlock = nDefaultBlockHeight;
-		bCurrentBlockFromExplorer = false;
-	}
-	return nullptr;
+  if (cfg_explorer_url.empty()) return nullptr;
+  do {
+    int height = ReadExplorerHeight(cfg_explorer_url);
+    if (!cfg_explorer_url2.empty() && (height < seedPolicy.minHeight || height == explorerHeight.load())) {
+      height = std::max(height, ReadExplorerHeight(cfg_explorer_url2));
+    }
+    if (height < seedPolicy.minHeight) {
+      fprintf(stderr, "No usable explorer height. Cloudflare updates paused.\n");
+      height = -1;
+    }
+    explorerHeight.store(height);
+    Sleep(cfg_explorer_requery_seconds * 1000);
+  } while (true);
 }
 
 extern "C" void* ThreadDumper(void*) {
@@ -520,7 +458,9 @@ extern "C" void* ThreadDumper(void*) {
     if (count < 5)
         count++;
     {
-      vector<CAddrReport> v = db.GetAll();
+      // Compare peer snapshots with the tip at dump time, even if uploaded much later.
+      const int reference = explorerHeight.load();
+      vector<CAddrReport> v = db.GetAll(reference);
       sort(v.begin(), v.end(), StatCompare);
       FILE *f = fopen("dnsseed.dat.new","w+");
       if (f) {
@@ -530,8 +470,14 @@ extern "C" void* ThreadDumper(void*) {
         }
         rename("dnsseed.dat.new", "dnsseed.dat");
       }
-      FILE *d = fopen("dnsseed.dump", "w");
-	  fprintf(d, "# address                                        good  lastSuccess    %%(2h)   %%(8h)   %%(1d)   %%(7d)  %%(30d)  blocks      svcs  version\n");
+      FILE *d = fopen("dnsseed.dump.new", "w");
+      if (!d) {
+        perror("dnsseed.dump.new");
+        continue;
+      }
+      fprintf(d, "# address                                        good  lastSuccess    %%(2h)   %%(8h)   %%(1d)   %%(7d)  %%(30d)  blocks      svcs  version");
+      if (!cfg_explorer_url.empty()) fprintf(d, " reference_height=%d", reference);
+      fprintf(d, "\n");
       double stat[5]={0,0,0,0,0};
       for (vector<CAddrReport>::const_iterator it = v.begin(); it < v.end(); it++) {
         CAddrReport rep = *it;
@@ -552,7 +498,10 @@ extern "C" void* ThreadDumper(void*) {
         stat[3] += rep.uptime[3];
         stat[4] += rep.uptime[4];
       }
-      fclose(d);
+      const bool failed = ferror(d);
+      if (fclose(d) != 0 || failed || rename("dnsseed.dump.new", "dnsseed.dump") != 0) {
+        fprintf(stderr, "Could not replace dnsseed.dump\n");
+      }
       FILE *ff = fopen("dnsstats.log", "a");
       fprintf(ff, "%llu %g %g %g %g %g\n", (unsigned long long)(time(NULL)), stat[0], stat[1], stat[2], stat[3], stat[4]);
       fclose(ff);
@@ -607,6 +556,20 @@ extern "C" void* ThreadSeeder(void*) {
   return nullptr;
 }
 
+// The shared settings file uses both quoted decimal strings and libconfig integers.
+static bool ReadNonnegative(const Config& cfg, const char* key, int& value) {
+  if (!cfg.exists(key)) return true;
+  const Setting& setting = cfg.lookup(key);
+  if (setting.getType() == Setting::TypeInt) {
+    value = static_cast<int>(setting);
+    if (value >= 0) return true;
+  } else if (setting.getType() == Setting::TypeString && ParseNumber(setting.c_str(), value)) {
+    return true;
+  }
+  cerr << "Error: " << key << " must be a non-negative integer." << endl;
+  return false;
+}
+
 int main(int argc, char **argv) {
   Config cfg;
   string sConfigName = "settings.conf";
@@ -637,11 +600,20 @@ int main(int argc, char **argv) {
 	return(EXIT_FAILURE);
   }
 
-  try {
-    cfg_min_peer_proto_version = std::stoi(cfg.lookup("min_peer_proto_version").c_str());
-  } catch(const SettingNotFoundException &nfex) {
-    // If the value is not properly set, then default min_peer_proto_version to the protocol_version
-    cfg_min_peer_proto_version = cfg_protocol_version;
+  seedPolicy.minProtocol = cfg_protocol_version;
+  if (!ReadNonnegative(cfg, "min_peer_proto_version", seedPolicy.minProtocol) ||
+      !ReadNonnegative(cfg, "min_block_height", seedPolicy.minHeight) ||
+      !ReadNonnegative(cfg, "max_blocks_behind", seedPolicy.maxDistance)) {
+    return EXIT_FAILURE;
+  }
+
+  if (cfg.exists("min_client_version")) {
+    const Setting& version = cfg.lookup("min_client_version");
+    if (version.getType() != Setting::TypeString || !ParseVersion(version.c_str(), seedPolicy.minClient)) {
+      cerr << "Error: min_client_version must be major.minor.patch." << endl;
+      return EXIT_FAILURE;
+    }
+    seedPolicy.checkClient = true;
   }
 
   // How long a node below min_peer_proto_version stays dropped before it is tested again.
@@ -719,7 +691,6 @@ int main(int argc, char **argv) {
 
   try {
 	nDefaultBlockHeight = std::stoi(cfg.lookup("block_count").c_str());
-	nCurrentBlock = nDefaultBlockHeight;
   } catch(const SettingNotFoundException &nfex) {
     cerr << "Error: Missing 'block_count' setting in configuration file." << endl;
 	return(EXIT_FAILURE);
@@ -801,6 +772,10 @@ int main(int argc, char **argv) {
   fDumpAll = opts.fDumpAll;
   sForceIP.assign(opts.force_ip, strlen(opts.force_ip));
   pthread_t threadBlock, threadDns, threadSeed, threadDump, threadStats;
+  if (!cfg_explorer_url.empty() && curl_global_init(CURL_GLOBAL_ALL) != CURLE_OK) {
+    cerr << "Failed to initialize the explorer client." << endl;
+    return EXIT_FAILURE;
+  }
   printf("Starting block reader...");
   pthread_create(&threadBlock, NULL, ThreadBlockReader, NULL);
   printf("done\n");

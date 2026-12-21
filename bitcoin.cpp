@@ -79,6 +79,8 @@ class CNode {
     BeginMessage("version");
     string ver = "/" + sAppName + "/";
     uint8_t fRelayTxs = 0;
+    const int reference = explorerHeight.load();
+    const int nCurrentBlock = reference < 0 ? nDefaultBlockHeight : reference;
     vSend << cfg_protocol_version << nLocalServices << nTime << you << me << nLocalNonce << ver << nCurrentBlock << fRelayTxs;
     EndMessage();
   }
@@ -280,10 +282,8 @@ bool TestNode(const CService &cip, int &ban, int &clientV, std::string &clientSV
     clientV = node.GetClientVersion();
     clientSV = node.GetClientSubVersion();
     blocks = node.GetStartingHeight();
-    if (bCurrentBlockFromExplorer)
-      insync = (blocks >= nCurrentBlock-5 && blocks <= nCurrentBlock+5);
-    else
-      insync = (blocks >= nCurrentBlock);
+    const int reference = explorerHeight.load();
+    insync = seedPolicy.AcceptsHeight(blocks, reference) && (reference >= 0 || blocks >= nDefaultBlockHeight);
     services = node.GetServices();
 //  printf("%s: %s!!!\n", cip.ToString().c_str(), ret ? "GOOD" : "BAD");
     return ret;

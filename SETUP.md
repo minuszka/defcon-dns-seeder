@@ -1,5 +1,37 @@
 # DNS Seeder Setup Guide
 
+## Upgrading to DeFCoN v23.1.1
+
+Build the new crawler and update the Python uploader together. Run `make test` with the build
+dependencies and Python Requests installed. Keep the existing `settings.conf`, seed addresses,
+Cloudflare token and database. Merge these mainnet settings into the local file. Upgrading the
+binary alone leaves the old configuration in place.
+
+```ini
+protocol_version="70243"
+min_peer_proto_version="70243"
+publish_min_proto_version="70243"
+min_client_version="23.1.1"
+min_block_height="191232"
+required_subversion="/DeFCoN:"
+explorer_url="https://deftrack.xyz/api/network"
+explorer_requery_seconds="150"
+max_blocks_behind=6
+```
+
+Restart the crawler. Before resuming uploads, check the first line of the new `dnsseed.dump` for
+a usable `reference_height` and verify that the rows marked good match the rules below.
+The first dump normally takes about 100 seconds. A configured explorer requires a valid reference
+at dump time. Missing, invalid or pre-activation references and empty eligible sets stop the
+uploader before it contacts Cloudflare. The existing DNS records stay in place.
+
+The crawler uses the latest explorer reading for both the default dump and local DNS. During an
+explorer outage the crawler continues checking peers against the static floors. Diagnostic
+`--dumpall` includes rejected peers with `good=0`. Consumers of that file should read only rows
+with `good=1`. The client and height fields are self-reported and do not verify a block hash.
+
+## New installations
+
 The process of setting up a DNS seeder for use with a blockchain network includes two main components:
 
 1. DNS setup: This can be done using one of two methods: The original [Local DNS Server Setup](#local-dns-server-setup) method or the newer [Cloudflare Setup](#cloudflare-setup) method.
@@ -105,19 +137,18 @@ This section must be completed on a computer running the Linux operating system.
    `sudo apt-get install build-essential libboost-all-dev libssl-dev libcurl4-openssl-dev libconfig++-dev`
    
 2. **ONLY COMPLETE THIS STEP IF YOU ARE SETTING UP THE SEEDER FOR USE WITH CLOUDFLARE, OTHERWISE YOU MAY SKIP THIS STEP.**<br /><br />
-   Extra setup is required before CloudFlare mode will work properly. Python 3+ and the Cloudflare Python API must be installed. Run the following cmds in the terminal, one line at a time:
+   The uploader uses Python 3 and Requests.
 
 ```
-sudo apt-get install python3 python3-pip
-sudo pip3 install cloudflare
+sudo apt-get install python3 python3-requests
 ```   
    
-3. Download the latest copy of the generic DNS seeder app by running the following cmd in the terminal:
+3. Download the latest copy of the DeFCoN DNS seeder by running the following cmd in the terminal:
 
-   `git clone https://github.com/guapcrypto/DNS-Seeder.git`
+   `git clone https://github.com/minuszka/defcon-dns-seeder.git`
 4. Navigate to the newly downloaded DNS seeder app directory by running the following cmd in the terminal:
 
-   `cd generic-seeder`
+   `cd defcon-dns-seeder`
 5. Create a default configuration file by running the following cmd in the terminal:
 
    `cp ./settings.conf.template ./settings.conf`
@@ -128,20 +159,22 @@ sudo pip3 install cloudflare
 
 ##### Extra details about each specific config settings:
 
-- **protocol_version (Required):** This is the current protocol version that should be used by the seeder app to crawl your network and connect to other nodes. **Ex:** 70015. Typically you can find the protocol version in your coins `version.h` file.
+- **protocol_version (Required):** The protocol announced by the crawler. DeFCoN v23.1.1 speaks 70243.
 - **init_proto_version (Required):** This is the protocol version that should be used as a starting value to communicate with nodes on the blockchain. **Ex:** 209. Typically you can find the init protocol version in your coins `version.h` file.
-- **min_peer_proto_version (Optional):** This is the oldest/lowest protocol version that is allowed to communicate with nodes on the blockchain network. **Ex:** 70015. Typically you can find the minimum peer protocol version in your coins `version.h` file. Leave this value blank or set it to the same value as `protocol_version` if this setting does not exist in your blockchain. Nodes below this value are never treated as good: they are not published and not listed in the node API. They are dropped and tested again after `outdated_peer_retry_seconds`, so a node that upgrades comes back within that time. **Ex:** 70242 (DeFCoN v23).
-- **outdated_peer_retry_seconds (Optional):** How long a node below `min_peer_proto_version` stays dropped before the crawler tests it again. Default 3600 (1 hour), minimum 60. Upstream hard-coded 7 days, which hid nodes that upgraded during an upgrade window for up to a week.
+- **min_peer_proto_version (Optional):** The minimum protocol allowed by the crawler. Defaults to `protocol_version`. DeFCoN mainnet uses 70243 for the seeder.
+- **min_client_version (Optional)** enables numeric comparison of the three version components in a DeFCoN user agent. Set it to `"23.1.1"` to exclude v23.1.0, which also advertises 70243. Optional client comments are accepted. Omitting the setting disables the check.
+- **min_block_height (Optional)** sets an inclusive, independent height floor. The mainnet template uses `"191232"`. Omitting the setting defaults to zero.
+- **outdated_peer_retry_seconds (Optional):** Retry delay for an outdated peer when dropped. Default 3600 seconds, minimum 60.
 - **caddr_time_version (Required):** This is the nTime value that is used to serialize CAddress data for the blockchain. **Ex:** 31402. Typically you can find the `caddr_time_version` in your coins `version.h` file.
 - **pchMessageStart_0 (Required):** The first byte of the "magic bytes" that are unique to the blockchain you are configuring. Must be prefixed with 0x followed by the two digits to make up the full byte. **Ex:** 0x11. Typically you can find the 4 pchMessageStart values in your coins `main.cpp` or `chainparams.cpp` file.
 - **pchMessageStart_1 (Required):** The second byte of the "magic bytes" that are unique to the blockchain you are configuring. Must be prefixed with 0x followed by the two digits to make up the full byte. **Ex:** 0x22. Typically you can find the 4 pchMessageStart values in your coins `main.cpp` or `chainparams.cpp` file.
 - **pchMessageStart_2 (Required):** The third byte of the "magic bytes" that are unique to the blockchain you are configuring. Must be prefixed with 0x followed by the two digits to make up the full byte. **Ex:** 0x33. Typically you can find the 4 pchMessageStart values in your coins `main.cpp` or `chainparams.cpp` file.
 - **pchMessageStart_3 (Required):** The fourth byte of the "magic bytes" that are unique to the blockchain you are configuring. Must be prefixed with 0x followed by the two digits to make up the full byte. **Ex:** 0x44. Typically you can find the 4 pchMessageStart values in your coins `main.cpp` or `chainparams.cpp` file.
 - **wallet_port (Required):** The main port # that is used to connect to the wallets in your blockchain. **Ex:** 12345. This is **NOT** the rpc port #.
-- **explorer_url (Optional):** The url to a block explorer api that returns the current block height for your blockchain. **Ex:** [https://explorer.example.com/api/getblockcount](https://explorer.example.com/api/getblockcount). If this value is set to a valid block explorer api url, then the current block is fetched from the block explorer api once every x seconds based on the `explorer_requery_seconds` value. Leaving this value blank will cause nodes to be validated against the hardcoded `block_count` number below to determine whether a node is considered "good" or not based on if the nodes current block is above or below the currently known block height value.
-- **second_explorer_url (Optional):** An alternate url to a block explorer api that returns the current block height for your blockchain. If both `explorer_url` and `second_explorer_url` are set to valid block explorer api urls, then the 1st `explorer_url` will be contacted. If for any reason the 1st api does not return a valid block count, or if the block count hasn't changed since the last check, then the 2nd explorer url is used as a backup.
+- **explorer_url (Optional):** Use a plain decimal height or a DefTrack JSON response with `success=true` and `data.blockHeight`. The template uses the HTTPS network endpoint. Leave both URLs empty for static mode.
+- **second_explorer_url (Optional):** An optional backup used if the primary fails, is below the minimum or reports an unchanged height. The crawler uses the higher valid reading.
 - **explorer_requery_seconds (Required only if `explorer_url` or `second_explorer_url` is set):** Used in conjunction with the `explorer_url` and `second_explorer_url` parameters. This represents the total amount of time to wait in seconds before re-getting the current block height value from the block explorer api url. Typically it is recommended to set this value to the average amount of seconds that your blockchain takes to find a new block.
-- **block_count (Required):** This value represents the lowest block height that will be allowed for any node to be considered a "good" node. If either the `explorer_url` or `second_explorer_url` options are set, then this `block_count` value will be continuously reset to the value returned from the last contacted explorer api.
+- **block_count (Required):** Fallback height used by the crawler when no explorer reading is available. The separate `min_block_height` always applies.
 - **seed_1 (Required):** The 1st hardcoded ip address or domain to connect to. Because blockchains are decentralized, providing the address to a single node on the network is required here for gaining access to more peers on the blockchain. This can simply be an IP address of any node on the blockchain network that you are trying to crawl, or it can be the address to another DNS seeder instance that will return multiple node addresses.
 - **seed_2 (Optional):** The 2nd hardcoded ip address or domain to connect to. This is optional because only one seed node address is required to gain access to the whole blockchain.
 - **seed_3 (Optional):** The 3rd hardcoded ip address or domain to connect to. This is optional because only one seed node address is required to gain access to the whole blockchain.
@@ -157,10 +190,10 @@ sudo pip3 install cloudflare
 - **cf_username (Optional):** The username (usually an email address) for the Cloudflare account that is configured for use with the DNS seeder app. **Ex:** email@example.com. This value is only required if you followed the [Cloudflare Setup](#cloudflare-setup).
 - **cf_api_key (Optional):** A Cloudflare **API token**, sent as `Authorization: Bearer` by `cf-uploader/cf.py` — not the Global API Key. Create it under My Profile → API Tokens → Create Token → Create Custom Token with exactly two permissions, **Zone → Zone → Read** and **Zone → DNS → Edit**, limited to the one zone in `cf_domain`; restricting it to the seeder host's IP is recommended. Anyone holding it can repoint the seed DNS name, so keep it only in `settings.conf` (which is git-ignored, as are its backups) and rotate it if it is ever exposed. This value is only required if you followed the [Cloudflare Setup](#cloudflare-setup).
 - **required_subversion (Optional):** Only nodes whose user agent contains this string are published. **Ex:** `/DeFCoN:`. Applied by the uploader only; the crawler is not affected.
-- **max_blocks_behind (Optional):** Drop candidates more than this many blocks below the highest candidate. **Ex:** 6.
+- **max_blocks_behind (Optional):** With an explorer, allow this many blocks on either side of the reference (template 6, default 5). The uploader uses the same reference stored in the dump header. With both URLs empty the uploader compares to the highest eligible peer if this setting is present.
 - **max_seed_age (Optional):** Drop nodes whose last successful contact is older than this many seconds. **Ex:** 10800.
 - **require_node_network (Optional):** When `1`, publish only nodes that advertise `NODE_NETWORK`.
-- **publish_min_proto_version (Optional):** Publish only nodes whose protocol version is at least this value. Falls back to `min_peer_proto_version` when unset. Applied by the uploader only, so unlike `min_peer_proto_version` it does not make the crawler ban anyone: a node that upgrades is seen on the crawler's next visit and published on the next upload run. **Ex:** 70242 (DeFCoN v23, required from block 144768).
+- **publish_min_proto_version (Optional):** The uploader can raise the crawler protocol minimum further. The template uses 70243.
 - **cf_seed_dump (Optional):** The name of the dump file with the list of "good" nodes that the Cloudflare script should look for. For now, this should always be set to `dnsseed.dump`, but may need to be changed in the future for more advanced setups. This value is only required if you followed the [Cloudflare Setup](#cloudflare-setup).
 
 8. Compile the DNS seeder app by running the following cmd in the terminal:

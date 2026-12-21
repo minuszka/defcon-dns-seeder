@@ -2,6 +2,7 @@
 dnsseed
 dnsseed.dat
 dnsseed.dump
+dnsseed.dump.new
 dnsstats.log
 cf-upload.log
 settings.conf
@@ -14,3 +15,5 @@ __pycache__/
 settings.conf.bak*
 # host-specific node API (hard-coded host list), not part of the published seeder
 cf-uploader/api.py
+
+/tests/seed_policy_tests

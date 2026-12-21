@@ -5,7 +5,6 @@ import config
 import cf
 import errors
 import parser
-import string
 import os
 
 MAX_SEEDS = 25
@@ -13,41 +12,35 @@ MAX_SEEDS = 25
 logger = logging.getLogger(__name__)
 
 
-def main():
+def seed_candidates_from_config(configuration):
+    def setting(key, default=None):
+        value = configuration.get(key)
+        return value.strip().strip('"') if value is not None else default
 
-    """ Main entry point. """
-
-    configuration = config.read_local_config()
-
-    logging.basicConfig(stream=sys.stdout, level=logging.DEBUG)
-
-    required_subversion = configuration.get('required_subversion', '').replace('"', '').strip() or None
-    max_blocks_behind = configuration.get('max_blocks_behind', '').replace('"', '').strip() or None
-    # The publish floor is separate from the crawler's min_peer_proto_version: the crawler bans
-    # every node below its floor for 7 days (db.h GetBanTime), so raising that floor during an
-    # upgrade window hides nodes that upgrade after it. Filtering here only decides what is
-    # published; the crawler keeps probing everyone and sees an upgrade on its next visit.
-    min_proto_version = (
-        configuration.get('publish_min_proto_version', '').replace('"', '').strip()
-        or configuration.get('min_peer_proto_version', '').replace('"', '').strip()
-        or None
+    # A publication override may tighten the crawler's floor, never lower it.
+    minimum = setting('min_peer_proto_version') or setting('protocol_version')
+    return parser.read_seed_dump(
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), setting('cf_seed_dump')),
+        setting('wallet_port'),
+        required_subversion=setting('required_subversion'),
+        max_blocks_behind=setting('max_blocks_behind'),
+        min_proto_version=max(int(minimum), int(setting('publish_min_proto_version') or 0)),
+        max_seed_age=setting('max_seed_age'),
+        require_node_network=setting('require_node_network'),
+        min_client_version=setting('min_client_version'),
+        min_block_height=setting('min_block_height', '0'),
+        require_reference=bool(setting('explorer_url') or setting('second_explorer_url')),
     )
-    max_seed_age = configuration.get('max_seed_age', '').replace('"', '').strip() or None
-    require_node_network = configuration.get('require_node_network', '').replace('"', '').strip() or None
 
+
+def main():
+    configuration = config.read_local_config()
+    logging.basicConfig(stream=sys.stdout, level=logging.INFO)
     try:
-        seed_candidates = parser.read_seed_dump(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/' + configuration['cf_seed_dump'].replace('"', ''),
-            configuration['wallet_port'].replace('"', '')[:7].strip(),
-            required_subversion,
-            max_blocks_behind,
-            min_proto_version,
-            max_seed_age,
-            require_node_network,
-        )
-    except errors.SeedsNotFound as e:
-        print("ERROR: Problem reading seeds - {}".format(e.message))
-        sys.exit(-1)
+        seed_candidates = seed_candidates_from_config(configuration)
+    except (errors.SeedsNotFound, ValueError, OSError) as exc:
+        logger.error("Leaving DNS unchanged. %s", exc)
+        sys.exit(1)
 
     cloudflare = cf.CloudflareSeeder.from_configuration(configuration)
     current_seeds = cloudflare.get_seeds()

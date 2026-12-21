@@ -5,18 +5,25 @@ nodes that run the current protocol version and publishes them as A records of `
 through the Cloudflare API.
 
 It is a fork of [guapcrypto/DNS-Seeder](https://github.com/guapcrypto/DNS-Seeder) (generic-seeder v1.1.0),
-which is based on [sipa/bitcoin-seeder](https://github.com/sipa/bitcoin-seeder). DeFCoN changes:
+which is based on [sipa/bitcoin-seeder](https://github.com/sipa/bitcoin-seeder).
 
-- Only nodes at or above `min_peer_proto_version` are good, published and listed. Nodes below it are
-  retried after `outdated_peer_retry_seconds` instead of being banned for a week, so an upgraded node comes
-  back quickly.
-- `publish_min_proto_version`, `required_subversion`, `max_blocks_behind`, `max_seed_age` and
-  `require_node_network` filter what the Cloudflare uploader publishes.
-- The uploader authenticates with a scoped Cloudflare API token (Zone Read and DNS Edit on one zone)
-  instead of the Global API Key.
+### DeFCoN mainnet v23.1.1
+
+The sample configuration requires protocol 70243, a DeFCoN client version of at least 23.1.1 and
+height 191232 or above. The withdrawn v23.1.0 uses the same protocol as v23.1.1. A numeric client
+version check distinguishes the two and accepts later releases, including clients with comments.
+
+The crawler checks heights against DefTrack and records the reference in each dump. The Cloudflare
+uploader checks the dump again before changing DNS. Versions and heights are peer reports and
+cannot prove that a node follows the canonical chain.
+
+**Existing installations** need the [settings update and restart](SETUP.md#upgrading-to-defcon-v2311).
+Run `make test` with the build dependencies and Python Requests installed. Tests use synthetic peers
+and never update DNS.
 
 Every setting is described in [SETUP.md](SETUP.md), and the changes are listed in [CHANGELOG](CHANGELOG).
-The original generic-seeder documentation follows.
+The uploader uses a scoped Cloudflare API token with Zone Read and DNS Edit permissions for one zone.
+The crawler uses `outdated_peer_retry_seconds` for dropped older clients so upgraded nodes can rejoin.
 
 ---
 
@@ -74,13 +81,13 @@ sudo apt-get install git build-essential libboost-all-dev libssl-dev libcurl4-op
 ### Step 2 - Download Source Code
 
 ```
-git clone https://github.com/guapcrypto/DNS-Seeder.git
+git clone https://github.com/minuszka/defcon-dns-seeder.git
 ```
 
 ### Step 3 - Navigate to Source Directory
 
 ```
-cd generic-seeder
+cd defcon-dns-seeder
 ```
 
 ### Step 4 - Configure Seeder Settings
@@ -187,11 +194,10 @@ After adding the new iptables rule, the seeder app can be called without `sudo`,
 
 ### Cloudflare API Mode
 
-Instead of using the DNS seeder app to run your own DNS server, you can alternatively utilize a free [Cloudflare](https://www.cloudflare.com/) account to host the list of good nodes from your blockchain network. Extra setup is required before Cloudflare mode will work properly. Python 3+ and the Cloudflare Python API must be installed. Run the following cmds in the terminal, one line at a time:
+Instead of using the DNS seeder app to run your own DNS server, you can alternatively utilize a free [Cloudflare](https://www.cloudflare.com/) account to host the list of good nodes from your blockchain network. The uploader uses Python 3 and Requests.
 
 ```
-sudo apt-get install python3 python3-pip
-sudo pip3 install cloudflare
+sudo apt-get install python3 python3-requests
 ```
 
 You must also fill in the Cloudflare API config section at the bottom of the `settings.conf` file.
