@@ -81,9 +81,10 @@ void CAddrDb::Good_(const CService &addr, int clientV, std::string clientSV, int
   info.insync = insync;
   info.services = services;
   info.Update(true);
-  if (info.IsGood() && goodId.count(id)==0) {
+  if (info.IsGood()) {
     goodId.insert(id);
-//    printf("%s: good; %i good nodes now\n", ToString(addr).c_str(), (int)goodId.size());
+  } else {
+    goodId.erase(id);
   }
   nDirty++;
   ourId.push_back(id);
@@ -165,22 +166,12 @@ void CAddrDb::Add_(const CAddress &addr, bool force) {
 }
 
 void CAddrDb::GetIPs_(set<CNetAddr>& ips, uint64_t requestedFlags, int max, const bool* nets) {
-  if (goodId.size() == 0) {
-    int id = -1;
-    if (ourId.size() == 0) {
-      if (unkId.size() == 0) return;
-      id = *unkId.begin();
-    } else {
-      id = *ourId.begin();
-    }
-    if (id >= 0 && (idToInfo[id].services & requestedFlags) == requestedFlags) {
-      ips.insert(idToInfo[id].ip);
-    }
-    return;
-  }
+  // An untested bootstrap address cannot satisfy the client and height floors.
+  const int reference = explorerHeight.load();
   std::vector<int> goodIdFiltered;
   for (std::set<int>::const_iterator it = goodId.begin(); it != goodId.end(); it++) {
-    if ((idToInfo[*it].services & requestedFlags) == requestedFlags)
+    const CAddrInfo& info = idToInfo.at(*it);
+    if (info.IsGood(reference) && (info.services & requestedFlags) == requestedFlags)
       goodIdFiltered.push_back(*it);
   }
 

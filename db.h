@@ -9,14 +9,12 @@
 #include "netbase.h"
 #include "protocol.h"
 #include "util.h"
+#include "seed_policy.h"
 
 #define MIN_RETRY 1000
 
-extern bool bCurrentBlockFromExplorer;
-extern int nCurrentBlock;
 extern int cfg_protocol_version;
 extern int cfg_init_proto_version;
-extern int cfg_min_peer_proto_version;
 extern int cfg_outdated_peer_retry_seconds;
 extern int cfg_wallet_port;
 extern std::string sAppName;
@@ -85,9 +83,14 @@ private:
   std::string clientSubVersion;
   bool insync;
 public:
-  CAddrInfo() : services(0), lastTry(0), ourLastTry(0), ourLastSuccess(0), ignoreTill(0), clientVersion(0), blocks(0), total(0), success(0) {}
+  CAddrInfo() : services(0), lastTry(0), ourLastTry(0), ourLastSuccess(0), ignoreTill(0), clientVersion(0), blocks(0), total(0), success(0), insync(false) {}
   
-  CAddrReport GetReport() const {
+  bool MeetsRequirements(int reference) const {
+    return seedPolicy.AcceptsVersion(clientVersion, clientSubVersion) &&
+           seedPolicy.AcceptsHeight(blocks, reference);
+  }
+
+  CAddrReport GetReport(int reference) const {
     CAddrReport ret;
     ret.ip = ip;
     ret.clientVersion = clientVersion;
@@ -99,16 +102,16 @@ public:
     ret.uptime[3] = stat1W.reliability;
     ret.uptime[4] = stat1M.reliability;
     ret.lastSuccess = ourLastSuccess;
-    ret.fGood = IsGood();
+    ret.fGood = IsGood(reference);
     ret.services = services;
     return ret;
   }
 
-  bool IsGood() const {
+  bool IsGood(int reference = explorerHeight.load()) const {
     if (ip.GetPort() != cfg_wallet_port) return false;
     if (!(services & NODE_NETWORK)) return false;
     if (!ip.IsRoutable()) return false;
-    if (clientVersion && clientVersion < cfg_min_peer_proto_version) return false;
+    if (!MeetsRequirements(reference)) return false;
     if (!insync) return false;
     if (total <= 3 && success * 2 >= total) return true;
     if (stat2H.reliability > 0.85 && stat2H.count > 2) return true;
@@ -122,7 +125,7 @@ public:
   int GetBanTime() const {
     // Nodes below the protocol floor are dropped, but retried soon, so a node that
     // upgrades is picked up again quickly (upstream banned them for a week).
-    if (clientVersion && clientVersion < cfg_min_peer_proto_version) { return cfg_outdated_peer_retry_seconds; }
+    if (clientVersion && !seedPolicy.AcceptsVersion(clientVersion, clientSubVersion)) return cfg_outdated_peer_retry_seconds;
     if (IsGood()) return 0;
     if (stat1M.reliability - stat1M.weight + 1.0 < 0.15 && stat1M.count > 32) { return 30*86400; }
     if (stat1W.reliability - stat1W.weight + 1.0 < 0.10 && stat1W.count > 16) { return 7*86400; }
@@ -233,7 +236,7 @@ public:
       stats.nTracked = ourId.size();
       stats.nGood = goodId.size();
       stats.nNew = unkId.size();
-      stats.nAge = time(NULL) - idToInfo[ourId[0]].ourLastTry;
+      stats.nAge = ourId.empty() ? 0 : time(NULL) - idToInfo.at(ourId.front()).ourLastTry;
     }
   }
 
@@ -243,14 +246,14 @@ public:
       }
   }
   
-  std::vector<CAddrReport> GetAll() {
+  std::vector<CAddrReport> GetAll(int reference) {
     std::vector<CAddrReport> ret;
     SHARED_CRITICAL_BLOCK(cs) {
       for (std::deque<int>::const_iterator it = ourId.begin(); it != ourId.end(); it++) {
         const CAddrInfo &info = idToInfo[*it];
 
-		if (fDumpAll || info.success > 0)
-          ret.push_back(info.GetReport());
+        if (fDumpAll || (info.success > 0 && info.MeetsRequirements(reference)))
+          ret.push_back(info.GetReport(reference));
       }
     }
     return ret;
